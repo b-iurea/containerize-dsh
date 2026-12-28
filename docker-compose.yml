@@ -1,0 +1,26 @@
+services:
+  dsh:
+    build: .
+    image: dsh-containerize:latest
+    restart: unless-stopped
+    init: true
+    environment:
+      DSH_HOME: /var/lib/dsh
+      DSH_AGENTS_HOME: /var/lib/dsh-agents
+      DSH_UID: ${DSH_UID:-1000}
+      DSH_GID: ${DSH_GID:-1000}
+      DSH_TRUSTED_HOST: ${DSH_TRUSTED_HOST:-}
+      DSH_PUBLIC_URL: ${DSH_PUBLIC_URL:-}
+      HOME: /home/dsh
+    volumes:
+      - dsh-data:/var/lib/dsh
+      - dsh-agents:/var/lib/dsh-agents
+      - ${WORKSPACE_PATH:-/home/biurea/progetti/containerize-dsh}:/workspace
+    ports:
+      - "${DSH_HOST_PORT:-3081}:3080"
+
+volumes:
+  dsh-data:
+    name: dsh-data
+  dsh-agents:
+    name: dsh-agents

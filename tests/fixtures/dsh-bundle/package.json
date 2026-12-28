@@ -1,0 +1,11 @@
+{
+  "name": "@dsh-containerize/fixture",
+  "version": "1.0.0",
+  "description": "Minimal local DSH bundle for container persistence verification",
+  "private": true,
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

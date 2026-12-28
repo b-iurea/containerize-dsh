@@ -1,0 +1,10 @@
+.git
+**/node_modules
+.dsh
+.agents
+.superpowers
+.env
+.env.*
+docs
+tests
+*.log
