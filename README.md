@@ -17,7 +17,7 @@ cp .env.example .env
 # Modifica .env se necessario, poi:
 docker compose build
 docker compose up -d
-docker compose logs --no-log-prefix dsh
+./ddsh logs
 ```
 
 Il profilo Web si inizializza automaticamente al primo avvio. Il launcher stampa un URL con un token di avvio usa-e-getta: aprilo nel browser per creare la sessione. Una richiesta senza token restituisce `401`, è il comportamento di autenticazione atteso, non un errore di avvio.
@@ -60,6 +60,36 @@ docker compose restart dsh
 
 Per un plugin reale usa il suo nome npm o il percorso del package. Il profilo persistente contiene `package.json`, lockfile, patch e `node_modules`; questi dati restano nei volumi anche dopo `docker compose down` e `up`.
 
+## CLI `ddsh`
+
+Lo script `ddsh` semplifica i comandi Docker Compose e DSH ed è eseguibile dalla root del progetto (o tramite un symlink in `~/.local/bin`):
+
+```sh
+./ddsh up
+./ddsh status
+./ddsh logs
+./ddsh shell
+./ddsh restart
+./ddsh down
+./ddsh build
+
+./ddsh add plugin @scope/plugin
+./ddsh add plugin ./tests/fixtures/dsh-bundle
+./ddsh remove plugin @scope/plugin
+./ddsh list plugins
+```
+
+`add plugin` e `remove plugin` riavviano automaticamente il servizio. I percorsi relativi sono risolti dalla directory da cui lanci `ddsh`; i percorsi dentro `WORKSPACE_PATH` vengono convertiti in `/workspace/...`, mentre i percorsi esterni vengono rifiutati. `ddsh logs` nasconde i token nei log; `down` non elimina i named volume.
+
+Per recuperare le credenziali di avvio solo quando serve:
+
+```sh
+./ddsh view token
+./ddsh view url
+```
+
+Questi comandi leggono l'ultima entry di startup del container corrente. Il token cambia a ogni restart e non può essere recuperato dopo la rotazione dei log o la recreazione del container: in quel caso la CLI segnala l'errore e suggerisce `ddsh restart`. Non salvare token o URL in file di versione.
+
 ## Workspace e permessi
 
 Compose monta la workspace host in `/workspace` in scrittura:
@@ -80,7 +110,9 @@ Il processo DSH gira con `gosu` come UID/GID configurato, non come root. Se camb
 ## Verifiche
 
 ```sh
+sh -n ddsh
 sh tests/test_container_config.sh
+sh tests/test_ddsh_cli.sh
 docker compose config --quiet
 ```
 

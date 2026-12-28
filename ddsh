@@ -1,0 +1,297 @@
+#!/bin/sh
+set -eu
+
+script_path=$0
+while [ -L "$script_path" ]; do
+  link_target=$(readlink "$script_path")
+  case $link_target in
+    /*) script_path=$link_target ;;
+    *) script_path=$(dirname -- "$script_path")/$link_target ;;
+  esac
+done
+PROJECT_DIR=$(CDPATH= cd -- "$(dirname -- "$script_path")" && pwd -P)
+COMPOSE_FILE="$PROJECT_DIR/docker-compose.yml"
+CALLER_DIR=$(pwd -P)
+
+ENV_DSH_UID_SET=${DSH_UID+x}
+ENV_DSH_UID_VALUE=${DSH_UID-}
+ENV_DSH_GID_SET=${DSH_GID+x}
+ENV_DSH_GID_VALUE=${DSH_GID-}
+ENV_WORKSPACE_PATH_SET=${WORKSPACE_PATH+x}
+ENV_WORKSPACE_PATH_VALUE=${WORKSPACE_PATH-}
+DSH_UID=
+DSH_GID=
+WORKSPACE_PATH=
+if [ -f "$PROJECT_DIR/.env" ]; then
+  TAB=$(printf '\t')
+  while IFS="$TAB" read -r env_key env_value; do
+    case $env_key in
+      DSH_UID)
+        [ "$ENV_DSH_UID_SET" = x ] || DSH_UID=$env_value
+        ;;
+      DSH_GID)
+        [ "$ENV_DSH_GID_SET" = x ] || DSH_GID=$env_value
+        ;;
+      WORKSPACE_PATH)
+        [ "$ENV_WORKSPACE_PATH_SET" = x ] || WORKSPACE_PATH=$env_value
+        ;;
+    esac
+  done <<EOF
+$(awk '
+function trim(value) {
+  gsub(/^[ \t]+|[ \t]+$/, "", value)
+  return value
+}
+{
+  line = $0
+  sub(/^[ \t]*export[ \t]+/, "", line)
+  if (line !~ /^[ \t]*(DSH_UID|DSH_GID|WORKSPACE_PATH)[ \t]*=/) next
+  key = line
+  sub(/[ \t]*=.*/, "", key)
+  gsub(/[ \t]/, "", key)
+  value = line
+  sub(/^[^=]*=[ \t]*/, "", value)
+  value = trim(value)
+  single_quote = sprintf("%c", 39)
+  if (substr(value, 1, 1) == single_quote) {
+    value = substr(value, 2)
+    sub(single_quote "[ \t]*(#.*)?$", "", value)
+  } else if (value ~ /^"/) {
+    sub(/^"/, "", value)
+    sub(/"[ \t]*(#.*)?$/, "", value)
+  } else {
+    sub(/[ \t]+#.*$/, "", value)
+    value = trim(value)
+  }
+  print key "\t" value
+}
+' "$PROJECT_DIR/.env")
+EOF
+fi
+if [ "$ENV_DSH_UID_SET" = x ]; then DSH_UID=$ENV_DSH_UID_VALUE; fi
+if [ "$ENV_DSH_GID_SET" = x ]; then DSH_GID=$ENV_DSH_GID_VALUE; fi
+if [ "$ENV_WORKSPACE_PATH_SET" = x ]; then WORKSPACE_PATH=$ENV_WORKSPACE_PATH_VALUE; fi
+DSH_UID=${DSH_UID:-1000}
+DSH_GID=${DSH_GID:-1000}
+WORKSPACE_PATH=${WORKSPACE_PATH:-$PROJECT_DIR}
+export WORKSPACE_PATH
+
+compose() {
+  docker compose --project-directory "$PROJECT_DIR" -f "$COMPOSE_FILE" "$@"
+}
+
+run_dsh() {
+  compose exec --user "$DSH_UID:$DSH_GID" dsh \
+    pnpm --config.verify-deps-before-run=false dsh "$@"
+}
+
+restart_service() {
+  compose restart dsh
+}
+
+canonical_path() {
+  if [ -d "$1" ]; then
+    (CDPATH= cd -- "$1" && pwd -P)
+  elif command -v realpath >/dev/null 2>&1; then
+    realpath -m -- "$1"
+  else
+    return 1
+  fi
+}
+
+workspace_plugin_path() {
+  plugin_input=$1
+  case $plugin_input in
+    /*)
+      plugin_candidate=$plugin_input
+      ;;
+    ./*|../*)
+      plugin_candidate=$CALLER_DIR/$plugin_input
+      ;;
+    *)
+      if [ -e "$plugin_input" ]; then
+        plugin_candidate=$CALLER_DIR/$plugin_input
+      else
+        printf '%s' "$plugin_input"
+        return 0
+      fi
+      ;;
+  esac
+  plugin_canonical=$(canonical_path "$plugin_candidate") || return 1
+  case $WORKSPACE_PATH in
+    /*) workspace_candidate=$WORKSPACE_PATH ;;
+    *) workspace_candidate=$PROJECT_DIR/$WORKSPACE_PATH ;;
+  esac
+  workspace_canonical=$(canonical_path "$workspace_candidate") || return 1
+  case $plugin_canonical in
+    "$workspace_canonical")
+      printf '/workspace'
+      ;;
+    "$workspace_canonical"/*)
+      printf '/workspace/%s' "${plugin_canonical#"$workspace_canonical"/}"
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+current_startup_url() {
+  container_id=$(compose ps -q dsh) || return 2
+  [ -n "$container_id" ] || return 1
+  started_at=$(docker inspect --format '{{.State.StartedAt}}' "$container_id") || return 2
+  [ -n "$started_at" ] || return 1
+  startup_logs=$(compose logs --no-log-prefix --since "$started_at" dsh) || return 2
+  printf '%s\n' "$startup_logs" |
+    awk '
+      /^dsh web: http/ && /[?&]token=/ {
+        for (i = 1; i <= NF; i++) {
+          if ($i ~ /^http/ && $i ~ /[?&]token=/) url = $i
+        }
+      }
+      END { if (url != "") print url }
+    '
+}
+
+startup_error() {
+  printf '%s\n' "No current DSH startup URL found in container logs. Run 'ddsh restart' and try again." >&2
+}
+
+docker_error() {
+  printf '%s\n' "Unable to read current DSH container logs. Check 'ddsh status' and Docker." >&2
+}
+
+load_current_url() {
+  if url=$(current_startup_url); then
+    if [ -n "$url" ]; then
+      return 0
+    fi
+    startup_error
+    return 1
+  else
+    status=$?
+    if [ "$status" -eq 2 ]; then
+      docker_error
+    else
+      startup_error
+    fi
+    return 1
+  fi
+}
+
+view_url() {
+  load_current_url || return 1
+  printf '%s\n' "$url"
+}
+
+view_token() {
+  load_current_url || return 1
+  token=$(printf '%s\n' "$url" | sed -n 's/.*[?&]token=\([A-Za-z0-9_-][A-Za-z0-9_-]*\).*/\1/p')
+  if [ -z "$token" ]; then
+    startup_error
+    return 1
+  fi
+  printf '%s\n' "$token"
+}
+
+show_logs() {
+  if logs_output=$(compose logs --no-log-prefix dsh); then
+    printf '%s\n' "$logs_output" |
+      sed 's/\(token=\)[A-Za-z0-9_-][A-Za-z0-9_-]*/\1<redacted>/g'
+  else
+    return 1
+  fi
+}
+
+usage() {
+  cat <<'EOF'
+Usage: ddsh <command> [arguments]
+
+Commands:
+  up       Start DSH in the background
+  down     Stop DSH without deleting volumes
+  restart  Restart the DSH service
+  build    Build the DSH image
+  status   Show DSH container status
+  logs     Show DSH logs (tokens redacted)
+  shell    Open a shell in the DSH container
+  add plugin <package|path>    Install a web plugin and restart
+  remove plugin <package>      Remove a web plugin and restart
+  list plugins                 List web plugins
+  view token                   Print the current startup token
+  view url                     Print the current startup URL
+  help     Show this help
+EOF
+}
+
+case ${1:-} in
+  help|-h|--help)
+    usage
+    ;;
+  up)
+    compose up -d
+    ;;
+  down)
+    compose down
+    ;;
+  restart)
+    restart_service
+    ;;
+  build)
+    compose build
+    ;;
+  status)
+    compose ps dsh
+    ;;
+  logs)
+    show_logs
+    ;;
+  shell)
+    compose exec --user "$DSH_UID:$DSH_GID" dsh sh
+    ;;
+  add)
+    if [ "${2:-}" != plugin ] || [ "$#" -ne 3 ]; then
+      usage >&2
+      exit 2
+    fi
+    if ! plugin_arg=$(workspace_plugin_path "$3"); then
+      printf 'Plugin path must be inside the Compose workspace: %s\n' "$WORKSPACE_PATH" >&2
+      exit 2
+    fi
+    run_dsh plugin --profile web add "$plugin_arg"
+    restart_service
+    ;;
+  remove)
+    if [ "${2:-}" != plugin ] || [ "$#" -ne 3 ]; then
+      usage >&2
+      exit 2
+    fi
+    if ! plugin_arg=$(workspace_plugin_path "$3"); then
+      printf 'Plugin path must be inside the Compose workspace: %s\n' "$WORKSPACE_PATH" >&2
+      exit 2
+    fi
+    run_dsh plugin --profile web remove "$plugin_arg"
+    restart_service
+    ;;
+  list)
+    if [ "${2:-}" != plugins ] || [ "$#" -ne 2 ]; then
+      usage >&2
+      exit 2
+    fi
+    run_dsh plugin --profile web list --depth=0
+    ;;
+  view)
+    if [ "${2:-}" = token ] && [ "$#" -eq 2 ]; then
+      view_token
+    elif [ "${2:-}" = url ] && [ "$#" -eq 2 ]; then
+      view_url
+    else
+      usage >&2
+      exit 2
+    fi
+    ;;
+  *)
+    usage >&2
+    exit 2
+    ;;
+esac

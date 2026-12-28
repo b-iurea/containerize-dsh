@@ -24,6 +24,8 @@ grep -q 'DSH_PUBLIC_URL' docker-compose.yml
 grep -q ':3080' docker-compose.yml
 
 test -f README.md
+test -x ddsh
+test -f tests/test_ddsh_cli.sh
 test -f .env.example
 grep -q '^\.env$' .dockerignore
 grep -q '^\.dsh$' .dockerignore
