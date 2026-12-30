@@ -9,8 +9,10 @@ RUN apt-get update \
 RUN corepack enable && corepack prepare pnpm@11.28.5 --activate
 
 ARG DSH_COMMIT=a27af8b2726eccfcbdbffc1c79b5100248bb81bc
-RUN git clone https://github.com/deepseek-ai/deepseek-harness.git /app \
-    && git -C /app checkout --detach "$DSH_COMMIT"
+RUN git init /app \
+    && git -C /app fetch --depth 1 https://github.com/deepseek-ai/deepseek-harness.git "$DSH_COMMIT" \
+    && git -C /app checkout --detach FETCH_HEAD \
+    && test "$(git -C /app rev-parse HEAD)" = "$DSH_COMMIT"
 RUN pnpm install --frozen-lockfile && pnpm run build
 
 FROM node:24.22.3-bookworm-slim AS runtime
